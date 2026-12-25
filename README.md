@@ -6,6 +6,10 @@
 
 Run **[VoxPocket v6.3](https://huggingface.co/muyleanging/VoxPocket-v6)** (Khmer + English 44.1 kHz TTS & voice cloning by Ing Muyleang, fine-tuned from OpenBMB VoxCPM 1.5) natively on **AMD GPUs via Vulkan** on Windows — **no CUDA, no ROCm, and no PyTorch needed at runtime**.
 
+> **Measured on AMD Radeon RX 6700 XT (Vulkan, `Q8_0` + `AudioVAE-F16`):**
+> - **6.6× faster than CPU** cold full pipeline (`3.52 s` vs `23.15 s` on Intel Core i5-13400F; **7.1× faster** model inference, **7–10× faster RTF** in warm server mode)
+> - **28% faster RTF than VoxCPM2 on `audio.cpp 0.9.1` (Vulkan)** (`0.50` vs `0.69` RTF warm batch), **2.2× faster** cold CLI, and **3.7× faster than VoxCPM2 on `VoxGen` (Vulkan)** — using **3× less disk/VRAM** (`984 MB` vs `2.95 GB`)
+
 Built on a patched Windows Vulkan fork of **[bluryar/VoxCPM.cpp](https://github.com/bluryar/VoxCPM.cpp)** (`ggml-vulkan`), with:
 - **No-transcript voice cloning** (`--reference-wav` using isolation tokens `103`/`104` and right-padded AudioVAE, matching VoxPocket v6.3)
 - **Khmer + English + mixed speech** and **11 emotion/style prompts** (`(happy, smiling tone)...`)
@@ -38,7 +42,29 @@ Same Khmer + English sentence (`សួស្តីបងប្អូនទាំ
 | Voice design (no reference clip) | 2.72 s | 1.26 s | **0.46** |
 | Full 4-cue batch *(incl. server start + load)* | 42.17 s | 28.45 s | **0.67** |
 
-All outputs are **44.1 kHz, 16-bit PCM WAV**. Model footprint is **~984 MB** (`Q8_0`) or **~1.7 GB** (`F16`).
+## Benchmark: VoxPocket v6.3 vs VoxCPM2 on AMD RX 6700 XT (Vulkan)
+
+Apples-to-apples test on the same PC (AMD RX 6700 XT, Vulkan), same Khmer/English lines, same reference voice clip, `cfg=2.0`, `steps=10`, all `Q8_0`:
+
+### Warm 3-Cue Batch Session (1 model load, 3 cloned cues)
+
+| Cue | **VoxPocket v6.3 (`voxpocket-v6-vulkan v1.0.1`)** | VoxCPM2 (`audio.cpp 0.9.1` Vulkan) | Speedup |
+|---|---:|---:|---:|
+| **Cue 1 — Khmer + English** | **1.93 s** (3.36 s audio · **0.57 RTF**) | 2.75 s (3.20 s audio · `0.86 RTF`) | **33% faster RTF** |
+| **Cue 2 — English** | **1.93 s** (4.16 s audio · **0.46 RTF**) | 2.70 s (4.00 s audio · `0.68 RTF`) | **31% faster RTF** |
+| **Cue 3 — Long Khmer** | **4.64 s** (9.60 s audio · **0.48 RTF**) | 5.88 s (9.28 s audio · `0.63 RTF`) | **24% faster RTF** |
+| **Total generation (excl. load)** | **8.50 s** for 17.12 s audio (**0.50 RTF**) | 11.33 s for 16.48 s audio (`0.69 RTF`) | **28% faster (1.38×)** |
+| **Total wall time (incl. load)** | **12.22 s** (**0.71 RTF**) | 15.23 s (`0.92 RTF`) | **23% faster** |
+
+### Single-Clip Cold CLI Run (start process → load → encode ref → synthesize → exit)
+
+| Model + Vulkan Engine | Params / Size | Audio Output | Total Wall Time |
+|---|---|---:|---:|
+| **VoxPocket v6.3 (`voxpocket-v6-vulkan v1.0.1`)** | **0.89B / 984 MB** | 3.52 s @ 44.1 kHz | **6.04 s** |
+| VoxCPM2 (`audio.cpp 0.9.1` Vulkan) | 2.38B / 2.95 GB | 3.20 s @ 48 kHz | 13.13 s *(~10 s load + 2.72 s gen)* |
+| VoxCPM2 (`VoxGen` Vulkan) | 2.38B / 3.60 GB | 3.36 s @ 48 kHz | 22.52 s |
+
+All VoxPocket v6.3 outputs are **44.1 kHz, 16-bit PCM WAV**. Model footprint is **~984 MB** (`Q8_0`) or **~1.7 GB** (`F16`).
 
 ---
 
