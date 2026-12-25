@@ -32,7 +32,7 @@ index 32d9363..0c61916 100644
 +    target_link_libraries(voxcpm-server PRIVATE ws2_32)
 +endif()
 diff --git a/examples/voxcpm_tts.cpp b/examples/voxcpm_tts.cpp
-index 3145617..e18ee13 100644
+index 3145617..01b5229 100644
 --- a/examples/voxcpm_tts.cpp
 +++ b/examples/voxcpm_tts.cpp
 @@ -31,6 +31,12 @@
@@ -48,7 +48,16 @@ index 3145617..e18ee13 100644
  namespace voxcpm {
  namespace {
  
-@@ -303,9 +309,11 @@ void print_usage(const char* argv0) {
+@@ -46,6 +52,8 @@ struct Options {
+     float cfg_value = 2.0f;
+     int inference_timesteps = 10;
+     int threads = 4;
++    bool has_seed = false;
++    uint32_t seed = 0;
+     bool normalize = false;
+     bool stream = false;
+     bool retry_badcase = false;
+@@ -303,12 +311,15 @@ void print_usage(const char* argv0) {
                << "  " << argv0 << " --text TEXT --output OUTPUT --model-path MODEL.gguf [options]\n\n"
                << "Options:\n"
                << "  --text, -t TEXT\n"
@@ -60,7 +69,11 @@ index 3145617..e18ee13 100644
                << "  --reference-audio, -ra REFERENCE_AUDIO\n"
                << "  --cfg-value FLOAT (default: 2.0)\n"
                << "  --inference-timesteps INT (default: 10)\n"
-@@ -320,6 +328,26 @@ void print_usage(const char* argv0) {
++              << "  --seed UINT (optional RNG seed for reproducible voice consistency)\n"
+               << "  --retry-badcase\n"
+               << "  --retry-badcase-max-times INT (default: 3)\n"
+               << "  --retry-badcase-ratio-threshold FLOAT (default: 6.0)\n"
+@@ -320,6 +331,26 @@ void print_usage(const char* argv0) {
                << "  --model-path GGUF\n";
  }
  
@@ -87,7 +100,7 @@ index 3145617..e18ee13 100644
  Options parse_args(int argc, char** argv) {
      Options options;
      for (int i = 1; i < argc; ++i) {
-@@ -333,12 +361,16 @@ Options parse_args(int argc, char** argv) {
+@@ -333,18 +364,25 @@ Options parse_args(int argc, char** argv) {
  
          if (arg == "--text" || arg == "-t") {
              options.text = require_value("--text");
@@ -104,7 +117,26 @@ index 3145617..e18ee13 100644
          } else if (arg == "--reference-audio" || arg == "-ra" || arg == "--reference-wav-path") {
              options.reference_audio_path = require_value("--reference-audio");
          } else if (arg == "--cfg-value") {
-@@ -1231,6 +1263,30 @@ int main(int argc, char** argv) {
+             options.cfg_value = std::stof(require_value("--cfg-value"));
+         } else if (arg == "--inference-timesteps") {
+             options.inference_timesteps = std::stoi(require_value("--inference-timesteps"));
++        } else if (arg == "--seed") {
++            options.has_seed = true;
++            options.seed = static_cast<uint32_t>(std::stoul(require_value("--seed")));
+         } else if (arg == "--retry-badcase") {
+             options.retry_badcase = true;
+         } else if (arg == "--retry-badcase-max-times") {
+@@ -699,8 +737,7 @@ std::vector<float> load_audio_features(const std::string& path,
+                                        const char* label) {
+     const WavData wav = read_wav_file(path);
+     std::vector<float> mono = convert_to_mono(wav);
+-    mono = linear_resample(mono, wav.sample_rate, audio_vae.config().sample_rate);
+-    mono = trim_audio_silence_vad(mono, audio_vae.config().sample_rate);
++    mono = resample_audio_to_rate(mono, wav.sample_rate, audio_vae.config().sample_rate);
+     pad_audio_for_patch_alignment(mono, static_cast<size_t>(patch_len), padding_mode);
+     return extract_prompt_features(audio_vae,
+                                    backend,
+@@ -1231,6 +1268,30 @@ int main(int argc, char** argv) {
      using namespace voxcpm;
  
      try {
@@ -135,7 +167,18 @@ index 3145617..e18ee13 100644
          const Options options = parse_args(argc, argv);
          constexpr int kStreamingPrefixLen = 4;
          const bool log_memory = env_flag_enabled("VOXCPM_LOG_MEMORY_BREAKDOWN");
-@@ -1360,10 +1416,16 @@ int main(int argc, char** argv) {
+@@ -1330,7 +1391,9 @@ int main(int argc, char** argv) {
+                                          options.cfg_value);
+             }
+ 
+-            std::mt19937 rng(std::random_device{}());
++            std::mt19937 rng(options.has_seed
++                                 ? (options.seed + static_cast<uint32_t>(attempt))
++                                 : std::random_device{}());
+             std::vector<float> generated_steps;
+             generated_steps.reserve(static_cast<size_t>(max_len) * patch_size * feat_dim);
+             std::vector<float> noise;
+@@ -1360,10 +1423,16 @@ int main(int argc, char** argv) {
              int stop_step_observed = -1;
              for (int step = 0; step < max_len; ++step) {
                  fill_noise(noise, patch_size, feat_dim, rng);
@@ -153,6 +196,19 @@ index 3145617..e18ee13 100644
                  generated_steps.insert(generated_steps.end(), result.output_0.begin(), result.output_0.end());
                  state = std::move(result.output_1);
                  decode_progress.render(step + 1);
+diff --git a/include/voxcpm/server_common.h b/include/voxcpm/server_common.h
+index 83852f0..c53edcd 100644
+--- a/include/voxcpm/server_common.h
++++ b/include/voxcpm/server_common.h
+@@ -51,6 +51,8 @@ struct SynthesisRequest {
+     int retry_badcase_max_times = 3;
+     float retry_badcase_ratio_threshold = 6.0f;
+     int max_decode_steps = 0;
++    bool has_seed = false;
++    uint32_t seed = 0;
+     std::function<void(const std::vector<float>&)> chunk_callback;
+ };
+ 
 diff --git a/include/voxcpm/voxcpm.h b/include/voxcpm/voxcpm.h
 index 3c6a9e1..5bfa540 100644
 --- a/include/voxcpm/voxcpm.h
@@ -166,19 +222,21 @@ index 3c6a9e1..5bfa540 100644
      VoxCPMCachedGraph locenc_patch_to_lm_embed_graph_;
  };
 diff --git a/servers/voxcpm_server.cpp b/servers/voxcpm_server.cpp
-index affc7f9..89703d4 100644
+index affc7f9..a077e6c 100644
 --- a/servers/voxcpm_server.cpp
 +++ b/servers/voxcpm_server.cpp
-@@ -40,6 +40,8 @@ struct RequestContext {
+@@ -40,6 +40,10 @@ struct RequestContext {
      std::string input;
      AudioResponseFormat format = AudioResponseFormat::Mp3;
      double speed = 1.0;
 +    float cfg_value = 2.0f;
 +    int inference_timesteps = 0;
++    bool has_seed = false;
++    uint32_t seed = 0;
      bool sse = false;
      int max_attempts;
  };
-@@ -153,6 +155,7 @@ json metadata_to_json(const VoiceMetadata& metadata) {
+@@ -153,6 +157,7 @@ json metadata_to_json(const VoiceMetadata& metadata) {
          {"id", metadata.id},
          {"prompt_text", metadata.prompt_text},
          {"prompt_audio_length", metadata.prompt_audio_length},
@@ -186,7 +244,7 @@ index affc7f9..89703d4 100644
          {"sample_rate", metadata.sample_rate},
          {"patch_size", metadata.patch_size},
          {"feat_dim", metadata.feat_dim},
-@@ -198,18 +201,29 @@ RequestContext parse_request(const json& body, const Options& options) {
+@@ -198,18 +203,33 @@ RequestContext parse_request(const json& body, const Options& options) {
          }
      }
  
@@ -223,10 +281,14 @@ index affc7f9..89703d4 100644
 +    ctx.inference_timesteps = body.value("inference_timesteps", options.inference_timesteps);
 +    if (ctx.inference_timesteps < 1 || ctx.inference_timesteps > 100) {
 +        fail("`inference_timesteps` must be between 1 and 100");
++    }
++    if (body.contains("seed") && !body["seed"].is_null()) {
++        ctx.has_seed = true;
++        ctx.seed = body["seed"].get<uint32_t>();
      }
  
      const std::string response_format = body.value("response_format", std::string("mp3"));
-@@ -376,27 +390,36 @@ int main(int argc, char** argv) {
+@@ -376,27 +396,36 @@ int main(int argc, char** argv) {
                  if (!req.form.has_field("id")) {
                      fail("Missing multipart field `id`");
                  }
@@ -270,7 +332,7 @@ index affc7f9..89703d4 100644
                  voice_store.save_voice(features);
                  respond_json(res, 201, metadata_to_json(voice_store.load_metadata(id)));
              } catch (const std::exception& e) {
-@@ -458,11 +481,17 @@ int main(int argc, char** argv) {
+@@ -458,11 +487,17 @@ int main(int argc, char** argv) {
                  }
  
                  PromptFeatures prompt;
@@ -293,7 +355,7 @@ index affc7f9..89703d4 100644
                  }
  
                  if (ctx.sse) {
-@@ -470,8 +499,9 @@ int main(int argc, char** argv) {
+@@ -470,8 +505,11 @@ int main(int argc, char** argv) {
                      SynthesisRequest request;
                      request.text = ctx.input;
                      request.prompt = std::move(prompt);
@@ -301,10 +363,12 @@ index affc7f9..89703d4 100644
                      request.max_decode_steps = options.max_decode_steps;
 -                    request.inference_timesteps = options.inference_timesteps;
 +                    request.inference_timesteps = ctx.inference_timesteps;
++                    request.has_seed = ctx.has_seed;
++                    request.seed = ctx.seed;
                      request.chunk_callback = [&](const std::vector<float>& chunk_waveform) {
                          const std::vector<float> prepared = prepare_response_waveform(chunk_waveform,
                                                                                        core.sample_rate(),
-@@ -505,8 +535,9 @@ int main(int argc, char** argv) {
+@@ -505,8 +543,11 @@ int main(int argc, char** argv) {
                  SynthesisRequest request;
                  request.text = ctx.input;
                  request.prompt = std::move(prompt);
@@ -312,9 +376,56 @@ index affc7f9..89703d4 100644
                  request.max_decode_steps = options.max_decode_steps;
 -                request.inference_timesteps = options.inference_timesteps;
 +                request.inference_timesteps = ctx.inference_timesteps;
++                request.has_seed = ctx.has_seed;
++                request.seed = ctx.seed;
                  request.retry_badcase = (ctx.max_attempts == 1 ? false : true);
                  request.retry_badcase_max_times = std::min(ctx.max_attempts, options.max_attempts);
                  SynthesisResult result = core.synthesize(request);
+diff --git a/src/audio_io.cpp b/src/audio_io.cpp
+index d60b5c5..9ebc893 100644
+--- a/src/audio_io.cpp
++++ b/src/audio_io.cpp
+@@ -316,15 +316,35 @@ std::vector<float> resample_audio_to_rate(const std::vector<float>& input, int s
+         return input;
+     }
+ 
++    // Anti-aliased windowed-sinc (Blackman-windowed) resampler to prevent
++    // high-frequency imaging artifacts when upsampling 16 kHz / 24 kHz voice
++    // reference clips to 44.1 kHz for AudioVAE encoding.
+     const double scale = static_cast<double>(dst_rate) / static_cast<double>(src_rate);
+     const size_t out_size = std::max<size_t>(1, static_cast<size_t>(std::llround(static_cast<double>(input.size()) * scale)));
++    const double cutoff = std::min(1.0, scale);
++    constexpr int kHalfTaps = 16;
++    const double radius = static_cast<double>(kHalfTaps) / cutoff;
++    const int64_t in_len = static_cast<int64_t>(input.size());
++    constexpr double kPi = 3.14159265358979323846;
++
+     std::vector<float> out(out_size, 0.0f);
+     for (size_t i = 0; i < out_size; ++i) {
+-        const double src_pos = static_cast<double>(i) / scale;
+-        const size_t left = static_cast<size_t>(std::floor(src_pos));
+-        const size_t right = std::min(left + 1, input.size() - 1);
+-        const double frac = src_pos - static_cast<double>(left);
+-        out[i] = static_cast<float>((1.0 - frac) * input[left] + frac * input[right]);
++        const double center = static_cast<double>(i) / scale;
++        const int64_t start = std::max<int64_t>(0, static_cast<int64_t>(std::ceil(center - radius)));
++        const int64_t end = std::min<int64_t>(in_len - 1, static_cast<int64_t>(std::floor(center + radius)));
++        double sum = 0.0;
++        double weight_sum = 0.0;
++        for (int64_t j = start; j <= end; ++j) {
++            const double dx = center - static_cast<double>(j);
++            const double x = dx * cutoff;
++            const double sinc = (std::fabs(x) < 1e-9) ? 1.0 : (std::sin(kPi * x) / (kPi * x));
++            const double u = (dx + radius) / (2.0 * radius);
++            const double window = 0.42 - 0.5 * std::cos(2.0 * kPi * u) + 0.08 * std::cos(4.0 * kPi * u);
++            const double w = sinc * window;
++            sum += static_cast<double>(input[static_cast<size_t>(j)]) * w;
++            weight_sum += w;
++        }
++        out[i] = weight_sum > 1e-12 ? static_cast<float>(sum / weight_sum) : 0.0f;
+     }
+     return out;
+ }
 diff --git a/src/backend.cpp b/src/backend.cpp
 index 7710d2c..c730bf7 100644
 --- a/src/backend.cpp
@@ -463,10 +574,26 @@ index e8fb5f5..76ee720 100644
  
      UniqueGGUFContext gguf_ctx(gguf_init_from_file(options.input_path.c_str(), params));
 diff --git a/src/server_common.cpp b/src/server_common.cpp
-index 6542cb4..b4a7a4f 100644
+index 6542cb4..a96589e 100644
 --- a/src/server_common.cpp
 +++ b/src/server_common.cpp
-@@ -955,12 +955,6 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+@@ -839,7 +839,6 @@ PromptFeatures VoxCPMServiceCore::encode_prompt_audio_locked(const std::string&
+     const int feat_dim_value = runtime_.config().feat_dim;
+     const int encode_patch_len = patch_size_value * audio_vae_.config().hop_length();
+     std::vector<float> resampled = resample_audio_to_rate(mono_audio, sample_rate, audio_vae_.config().sample_rate);
+-    resampled = trim_audio_silence_vad(resampled, audio_vae_.config().sample_rate);
+     pad_audio_for_patch_alignment(resampled, static_cast<size_t>(encode_patch_len), PaddingMode::Left);
+ 
+     PromptFeatures features;
+@@ -875,7 +874,6 @@ PromptFeatures VoxCPMServiceCore::encode_reference_audio_locked(const std::strin
+     const int feat_dim_value = runtime_.config().feat_dim;
+     const int encode_patch_len = patch_size_value * audio_vae_.config().hop_length();
+     std::vector<float> resampled = resample_audio_to_rate(mono_audio, sample_rate, audio_vae_.config().sample_rate);
+-    resampled = trim_audio_silence_vad(resampled, audio_vae_.config().sample_rate);
+     pad_audio_for_patch_alignment(resampled, static_cast<size_t>(encode_patch_len), PaddingMode::Right);
+ 
+     PromptFeatures features;
+@@ -955,12 +953,6 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
          fail("retry_badcase_ratio_threshold must be > 0");
      }
  
@@ -479,7 +606,7 @@ index 6542cb4..b4a7a4f 100644
      const bool has_prompt_audio = request.prompt.prompt_audio_length > 0;
      const bool has_reference_audio = request.prompt.reference_audio_length > 0;
      std::string effective_text = request.text;
-@@ -1000,6 +994,12 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+@@ -1000,6 +992,12 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
      const int max_attempts = retry_badcase ? std::max(1, request.retry_badcase_max_times) : 1;
  
      for (int attempt = 0; attempt < max_attempts; ++attempt) {
@@ -492,6 +619,17 @@ index 6542cb4..b4a7a4f 100644
          VoxCPMDecodeState state = runtime_.prefill(prepared.full_text_tokens,
                                                     prepared.text_mask,
                                                     prepared.feat,
+@@ -1009,7 +1007,9 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+         std::cerr << "[tts] prefill done seq_len=" << seq_len << " attempt=" << (attempt + 1) << "\n";
+         const bool use_output_pool_timeline = should_use_output_pool_timeline(state, has_reference_audio, seq_len);
+ 
+-        std::mt19937 rng(std::random_device{}());
++        std::mt19937 rng(request.has_seed
++                             ? (request.seed + static_cast<uint32_t>(attempt))
++                             : std::random_device{}());
+         std::vector<float> generated_steps;
+         if (!use_output_pool_timeline) {
+             generated_steps.reserve(static_cast<size_t>(max_len) * patch_size_value * feat_dim_value);
 @@ -1038,7 +1038,7 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
              decode_options.export_patch_to_host = !use_output_pool_timeline;
              decode_options.publish_stop_logits_to_output = !use_output_pool_timeline;

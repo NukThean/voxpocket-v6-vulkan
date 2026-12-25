@@ -11,6 +11,7 @@ Modifications made in patches/voxcpm-cpp-win-vulkan-khmer.patch:
 - Enabled no-transcript reference voice registration, optional zero-shot voice, and per-request cfg_value/inference_timesteps in voxcpm-server
 - Fixed false-positive badcase retry check on UTF-8 byte-fallback languages (such as Khmer) and per-attempt Vulkan state reset in server_common.cpp
 - Zero-quality-loss Vulkan performance tuning: sparse masked LocEnc prefill (skipping zero-masked text positions) with reference voice embedding cache, GPU-resident persistent decode state (`trust_persistent_state=true`), and warm Vulkan compute allocator reuse across server requests
+- Voice-cloning fidelity & consistency fixes: replaced linear reference-audio resampling with Blackman windowed-sinc anti-aliased resampling, removed mismatched VAD silence trimming on reference clips, and added deterministic RNG `--seed` support in both `voxcpm_tts` and `voxcpm-server`
 
 --------------------------------------------------------------------------------
 

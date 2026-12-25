@@ -64,6 +64,15 @@ class TestVoxPocketVulkan(unittest.TestCase):
         self.assertIn(b'name="audio"; filename="ref.wav"', body)
         self.assertIn(b"RIFFDATA", body)
 
+    def test_estimate_median_f0_detects_sine_wave_pitch(self):
+        import math
+        sr = 44100
+        freq = 125.0
+        samples = [int(16000 * math.sin(2.0 * math.pi * freq * i / sr)) for i in range(int(sr * 0.4))]
+        wav_bytes = _make_wav(samples, sample_rate=sr)
+        f0 = vv.estimate_median_f0_wav_bytes(wav_bytes)
+        self.assertAlmostEqual(f0, freq, delta=5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

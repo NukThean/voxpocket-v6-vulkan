@@ -29,9 +29,11 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import array
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -214,6 +216,77 @@ def wav_duration_seconds(wav_bytes: bytes) -> tuple[int, float]:
         return sr, (n / sr if sr else 0.0)
 
 
+def estimate_median_f0_wav_bytes(wav_bytes: bytes) -> float:
+    """Estimate median voiced F0 (Hz) from 16-bit PCM WAV bytes using stdlib only."""
+    try:
+        sr, ch, frames = read_wav_pcm16(wav_bytes)
+    except Exception:
+        return 0.0
+    if sr <= 0 or not frames:
+        return 0.0
+
+    pcm = array.array("h")
+    pcm.frombytes(frames[: len(frames) - len(frames) % 2])
+    if ch > 1:
+        mono = [sum(pcm[i : i + ch]) / (ch * 32768.0) for i in range(0, len(pcm) - ch + 1, ch)]
+    else:
+        mono = [s / 32768.0 for s in pcm]
+
+    # Decimate to ~8-16 kHz for fast, clean autocorrelation in 60-400 Hz
+    decim = max(1, sr // 11025)
+    if decim > 1:
+        mono = [sum(mono[i : i + decim]) / decim for i in range(0, len(mono) - decim + 1, decim)]
+        rate = sr / decim
+    else:
+        rate = float(sr)
+
+    frame = int(rate * 0.04)
+    hop = max(1, int(rate * 0.02))
+    min_lag = max(1, int(rate / 400.0))
+    max_lag = min(frame - 1, int(rate / 60.0))
+    if frame <= min_lag + 2 or len(mono) < frame:
+        return 0.0
+
+    rms_vals: list[float] = []
+    peak_rms = 0.0
+    for start in range(0, len(mono) - frame, hop):
+        blk = mono[start : start + frame]
+        r = math.sqrt(sum(v * v for v in blk) / frame)
+        rms_vals.append(r)
+        if r > peak_rms:
+            peak_rms = r
+    if peak_rms <= 0.0:
+        return 0.0
+
+    thresh = peak_rms * 0.08
+    pitches: list[float] = []
+    for idx, start in enumerate(range(0, len(mono) - frame, hop)):
+        if rms_vals[idx] < thresh:
+            continue
+        blk = mono[start : start + frame]
+        mean = sum(blk) / frame
+        blk = [v - mean for v in blk]
+        energy = sum(v * v for v in blk)
+        if energy <= 1e-12:
+            continue
+        best_lag, best_score = 0, 0.0
+        for lag in range(min_lag, max_lag):
+            acc = 0.0
+            for i in range(frame - lag):
+                acc += blk[i] * blk[i + lag]
+            score = acc / energy
+            if score > best_score:
+                best_score, best_lag = score, lag
+        if best_lag and best_score >= 0.35:
+            pitches.append(rate / best_lag)
+
+    if not pitches:
+        return 0.0
+    pitches.sort()
+    mid = len(pitches) // 2
+    return pitches[mid] if len(pitches) % 2 else 0.5 * (pitches[mid - 1] + pitches[mid])
+
+
 def _encode_multipart(fields: dict[str, str], files: dict[str, tuple[str, bytes, str]]) -> tuple[bytes, str]:
     boundary = f"----VoxPocketBoundary{uuid.uuid4().hex}"
     body = bytearray()
@@ -236,7 +309,7 @@ def _encode_multipart(fields: dict[str, str], files: dict[str, tuple[str, bytes,
 
 def _auto_voice_id(wav_path: Path, prompt_text: Optional[str] = None) -> str:
     st = wav_path.stat()
-    key = f"{wav_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{prompt_text or ''}"
+    key = f"sinc_v2|{wav_path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{prompt_text or ''}"
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", wav_path.stem)[:24].strip("_") or "voice"
     mode = "cont" if prompt_text else "ref"
@@ -345,6 +418,7 @@ class VoxPocketVulkanClient:
         inference_timesteps: int = 10,
         speed: float = 1.0,
         max_attempts: int = 3,
+        seed: Optional[int] = 42,
         response_format: str = "wav",
     ) -> bytes:
         payload: dict = {
@@ -356,6 +430,8 @@ class VoxPocketVulkanClient:
             "inference_timesteps": inference_timesteps,
             "max-attempts": max_attempts,
         }
+        if seed is not None:
+            payload["seed"] = int(seed)
         if voice_id:
             payload["voice"] = voice_id
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -384,6 +460,8 @@ class VoxPocketVulkanClient:
         inference_timesteps: int = 10,
         speed: float = 1.0,
         max_attempts: int = 3,
+        seed: Optional[int] = 42,
+        best_of: int = 1,
         max_letters: int = 400,
         pause_s: float = 0.25,
         split: bool = True,
@@ -392,6 +470,11 @@ class VoxPocketVulkanClient:
             raise ValueError("prompt_wav_path and prompt_text must both be provided or both omitted")
 
         resolved_voice = voice_id
+        ref_f0 = 0.0
+        ref_source = prompt_wav_path or reference_wav_path
+        if best_of > 1 and ref_source and Path(ref_source).is_file():
+            ref_f0 = estimate_median_f0_wav_bytes(Path(ref_source).read_bytes())
+
         if not resolved_voice:
             if prompt_wav_path:
                 resolved_voice = self.ensure_voice_from_wav(prompt_wav_path, prompt_text=prompt_text)
@@ -404,18 +487,49 @@ class VoxPocketVulkanClient:
         if not chunks:
             raise ValueError("Input text is empty after normalization")
 
-        wavs = [
-            self.synthesize_chunk(
-                chunk,
-                voice_id=resolved_voice,
-                cfg_value=cfg_value,
-                inference_timesteps=inference_timesteps,
-                speed=speed,
-                max_attempts=max_attempts,
-                response_format="wav",
-            )
-            for chunk in chunks
-        ]
+        base_seed = 42 if seed is None else int(seed)
+        seed_offsets = [0, 57, 101, 7, 19, 31, 73, 89]
+
+        wavs: list[bytes] = []
+        for chunk in chunks:
+            if best_of <= 1 or ref_f0 <= 0.0:
+                wavs.append(
+                    self.synthesize_chunk(
+                        chunk,
+                        voice_id=resolved_voice,
+                        cfg_value=cfg_value,
+                        inference_timesteps=inference_timesteps,
+                        speed=speed,
+                        max_attempts=max_attempts,
+                        seed=seed,
+                        response_format="wav",
+                    )
+                )
+            else:
+                best_wav: Optional[bytes] = None
+                best_err = float("inf")
+                for k in range(best_of):
+                    cand_seed = base_seed + (seed_offsets[k] if k < len(seed_offsets) else k * 37)
+                    cand_wav = self.synthesize_chunk(
+                        chunk,
+                        voice_id=resolved_voice,
+                        cfg_value=cfg_value,
+                        inference_timesteps=inference_timesteps,
+                        speed=speed,
+                        max_attempts=max_attempts,
+                        seed=cand_seed,
+                        response_format="wav",
+                    )
+                    cand_f0 = estimate_median_f0_wav_bytes(cand_wav)
+                    err = abs(cand_f0 - ref_f0) / ref_f0 if cand_f0 > 0.0 else 9.9
+                    if err < best_err or best_wav is None:
+                        best_err = err
+                        best_wav = cand_wav
+                    # Early stop once we land within 8% of the reference speaker's pitch
+                    if best_err <= 0.08:
+                        break
+                assert best_wav is not None
+                wavs.append(best_wav)
         return concat_wav_bytes(wavs, pause_s=pause_s)
 
 
@@ -474,6 +588,7 @@ def run_direct_cli(
     threads: int = 4,
     cfg_value: float = 2.0,
     inference_timesteps: int = 10,
+    seed: Optional[int] = 42,
     retry_badcase: bool = True,
     max_letters: int = 400,
     pause_s: float = 0.25,
@@ -510,6 +625,8 @@ def run_direct_cli(
             ]
             if retry_badcase:
                 cmd.append("--retry-badcase")
+            if seed is not None:
+                cmd += ["--seed", str(int(seed))]
             if reference_wav_path:
                 cmd += ["--reference-audio", str(reference_wav_path)]
             if prompt_wav_path:
@@ -641,6 +758,7 @@ def cmd_speak(args: argparse.Namespace) -> int:
             threads=args.threads,
             cfg_value=args.cfg,
             inference_timesteps=args.steps,
+            seed=args.seed,
             retry_badcase=not args.no_retry,
             max_letters=args.max_letters,
             pause_s=args.pause,
@@ -666,6 +784,8 @@ def cmd_speak(args: argparse.Namespace) -> int:
                 inference_timesteps=args.steps,
                 speed=args.speed,
                 max_attempts=1 if args.no_retry else args.max_attempts,
+                seed=args.seed,
+                best_of=args.best_of,
                 max_letters=args.max_letters,
                 pause_s=args.pause,
                 split=not args.no_split,
@@ -728,6 +848,8 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 inference_timesteps=int(item.get("steps", args.steps)),
                 speed=float(item.get("speed", args.speed)),
                 max_attempts=1 if args.no_retry else args.max_attempts,
+                seed=item.get("seed", args.seed),
+                best_of=int(item.get("best_of", args.best_of)),
                 max_letters=args.max_letters,
                 pause_s=args.pause,
                 split=not args.no_split,
@@ -801,6 +923,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--style", default=None, help="Optional style description (e.g. 'happy, smiling tone')")
         sp.add_argument("--cfg", type=float, default=2.0)
         sp.add_argument("--steps", type=int, default=10)
+        sp.add_argument("--seed", type=int, default=42, help="RNG seed for consistent voice timbre across cues")
+        sp.add_argument("--best-of", type=int, default=1, help="Generate up to N candidate seeds and pick closest pitch to reference WAV (stops early <=8%%)")
         sp.add_argument("--speed", type=float, default=1.0)
         sp.add_argument("--max-attempts", type=int, default=3)
         sp.add_argument("--no-retry", action="store_true")

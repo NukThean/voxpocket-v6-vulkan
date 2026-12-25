@@ -90,11 +90,12 @@ python voxpocket_vulkan.py speak `
   --reference-wav my_voice.wav `
   --out output.wav
 
-# Batch subtitle/script lines in ONE Vulkan GPU session (fastest for video creation)
+# Batch subtitle/script lines in ONE Vulkan GPU session (add --best-of 4 to lock voice pitch across cues)
 python voxpocket_vulkan.py batch `
   --lines-file script.txt `
   --reference-wav my_voice.wav `
   --out-dir out_cues `
+  --best-of 4 `
   --manifest out_cues\manifest.json
 
 # Persistent OpenAI-compatible Vulkan HTTP server on :8092
