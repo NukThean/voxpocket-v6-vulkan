@@ -1,7 +1,7 @@
 # VoxPocket v6.3 AMD Vulkan Engine (Windows)
 
 [![GitHub Downloads](https://img.shields.io/github/downloads/NukThean/voxpocket-v6-vulkan/total?label=Windows%20Vulkan%20Downloads)](https://github.com/NukThean/voxpocket-v6-vulkan/releases)
-[![Hugging Face GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-VoxPocket--v6--GGUF-yellow)](https://huggingface.co/Nukthean/VoxPocket-v6-GGUF)
+[![Hugging Face GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-VoxPocket--v6.3--Vulkan--GGUF-yellow)](https://huggingface.co/Nukthean/VoxPocket-v6.3-Vulkan-GGUF)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 Run **[VoxPocket v6.3](https://huggingface.co/muyleanging/VoxPocket-v6)** (Khmer + English 44.1 kHz TTS & voice cloning by Ing Muyleang, fine-tuned from OpenBMB VoxCPM 1.5) natively on **AMD GPUs via Vulkan** on Windows — **no CUDA, no ROCm, and no PyTorch needed at runtime**.
@@ -48,7 +48,7 @@ All outputs are **44.1 kHz, 16-bit PCM WAV**. Model footprint is **~984 MB** (`Q
 Grab `voxpocket-v6-vulkan-win64.zip` from **[Releases](https://github.com/NukThean/voxpocket-v6-vulkan/releases)** and extract it (no Visual Studio, CMake, or Vulkan SDK needed — just normal AMD Adrenalin drivers + Python 3.9+).
 
 ### 2. Get the GGUF Weights
-- **Option A (Fastest):** Download `voxpocket-v6.3-q8_0-audiovae-f16.gguf` (recommended, 984 MB) or `voxpocket-v6.3-f16.gguf` (1.7 GB) from **[Nukthean/VoxPocket-v6-GGUF](https://huggingface.co/Nukthean/VoxPocket-v6-GGUF)** and place it in `models\`.
+- **Option A (Fastest):** Download `voxpocket-v6.3-q8_0-audiovae-f16.gguf` (recommended, 984 MB) or `voxpocket-v6.3-f16.gguf` (1.7 GB) from **[Nukthean/VoxPocket-v6.3-Vulkan-GGUF](https://huggingface.co/Nukthean/VoxPocket-v6.3-Vulkan-GGUF)** and place it in `models\`.
 - **Option B (Convert your own copy):** Download `muyleanging/VoxPocket-v6` and run:
   ```powershell
   python convert_voxpocket.py --model-dir path\to\VoxPocket-v6 --out-dir .\models
