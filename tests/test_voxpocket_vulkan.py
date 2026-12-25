@@ -73,6 +73,29 @@ class TestVoxPocketVulkan(unittest.TestCase):
         f0 = vv.estimate_median_f0_wav_bytes(wav_bytes)
         self.assertAlmostEqual(f0, freq, delta=5.0)
 
+    def test_split_sentences_khmer_utf8_byte_limit(self):
+        short_kh = "សួស្តីបងប្អូនទាំងអស់គ្នា ថ្ងៃនេះយើងរៀន AI ជាមួយគ្នា។"
+        self.assertEqual(vv.split_sentences(short_kh), [short_kh])
+
+        two_sent_kh = (
+            "សួស្តីប្រិយមិត្តទាំងអស់គ្នា សូមស្វាគមន៍មកកាន់ឆានែលរបស់យើង។ "
+            "ថ្ងៃនេះយើងនឹងនិយាយអំពីបច្ចេកវិទ្យាបញ្ញាសិប្បនិម្មិតដែលអាចបង្កើតសំឡេងភាសាខ្មែរបានយ៉ាងច្បាស់ និងធម្មជាតិ។"
+        )
+        chunks = vv.split_sentences(two_sent_kh)
+        self.assertEqual(len(chunks), 2)
+        self.assertTrue(chunks[0].endswith("។"))
+        self.assertTrue(chunks[1].endswith("។"))
+
+        eng = "Welcome back to my channel! Today we build fast local voice cloning. It runs on AMD Vulkan."
+        self.assertEqual(vv.split_sentences(eng), [eng])
+
+    def test_split_sentences_hard_splits_long_unpunctuated_khmer(self):
+        long_kh = "បច្ចេកវិទ្យាបញ្ញាសិប្បនិម្មិត " * 10
+        chunks = vv.split_sentences(long_kh)
+        self.assertGreaterEqual(len(chunks), 2)
+        for c in chunks:
+            self.assertLessEqual(len(c.encode("utf-8")), 440)
+
 
 if __name__ == "__main__":
     unittest.main()

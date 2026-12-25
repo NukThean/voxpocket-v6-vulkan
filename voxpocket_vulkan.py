@@ -115,11 +115,40 @@ def extract_style_prefix(text: str) -> tuple[str, str]:
     return "", stripped
 
 
-def split_sentences(text: str, max_letters: int = 400, style: Optional[str] = None) -> list[str]:
-    """Split Khmer/English text at sentence boundaries (។?!.) into <=max_letters chunks.
+def _utf8_len(s: str) -> int:
+    return len(s.encode("utf-8"))
 
-    Preserves a leading `(style)` prefix or explicit `style` across every chunk so
-    long narrations maintain consistent tone and stay below the ~600-letter limit.
+
+def _fit_prefix_end(text: str, max_letters: int, max_utf8_bytes: Optional[int]) -> int:
+    """Return the largest char index <= max_letters whose UTF-8 length <= max_utf8_bytes."""
+    end = min(len(text), max_letters)
+    if max_utf8_bytes is None or max_utf8_bytes <= 0:
+        return end
+    b = 0
+    best = 0
+    for i, ch in enumerate(text[:end]):
+        cb = len(ch.encode("utf-8"))
+        if b + cb > max_utf8_bytes:
+            break
+        b += cb
+        best = i + 1
+    return max(1, best)
+
+
+def split_sentences(
+    text: str,
+    max_letters: int = 400,
+    style: Optional[str] = None,
+    max_utf8_bytes: Optional[int] = 360,
+) -> list[str]:
+    """Split Khmer/English text at sentence boundaries (។?!.) into token-safe chunks.
+
+    VoxCPM 1.5 encodes Khmer via UTF-8 byte fallback (~3 tokens/char vs ~0.25/char
+    for English). Limiting combined sentences to `max_utf8_bytes` (default 360 B ≈
+    ~120 Khmer chars or ~360 English chars) keeps Khmer cues naturally split on `។`
+    and well under the 512-token threshold for smooth, consistent voice cloning.
+    A single uninterrupted sentence is allowed up to `max(max_utf8_bytes, 440)` bytes
+    before mid-sentence hard-splitting so natural clauses are preserved.
     """
     inline_style, body = extract_style_prefix(text)
     if style:
@@ -132,20 +161,30 @@ def split_sentences(text: str, max_letters: int = 400, style: Optional[str] = No
     if not body:
         return []
 
+    byte_limit = max_utf8_bytes if (max_utf8_bytes is not None and max_utf8_bytes > 0) else None
+    single_byte_limit = max(byte_limit, 440) if byte_limit is not None else None
+
+    def _over(s: str, b_lim: Optional[int]) -> bool:
+        return len(s) > max_letters or (b_lim is not None and _utf8_len(s) > b_lim)
+
     parts = [p.strip() for p in re.split(r"(?<=[។?!.])\s*", body) if p.strip()]
     chunks: list[str] = []
     cur = ""
     for part in parts:
-        # If a single sentence itself exceeds max_letters, hard-split on spaces or length.
-        if len(part) > max_letters:
+        # If a single sentence itself exceeds limits, hard-split on spaces or clean char boundary.
+        if _over(part, single_byte_limit):
             if cur:
                 chunks.append(cur)
                 cur = ""
             sub = part
-            while len(sub) > max_letters:
-                cut = sub.rfind(" ", 0, max_letters)
-                if cut <= max_letters // 3:
-                    cut = max_letters
+            while _over(sub, single_byte_limit):
+                max_end = _fit_prefix_end(sub, max_letters, single_byte_limit)
+                cut = sub.rfind(" ", 0, max_end)
+                if cut <= max_end // 3:
+                    cut = max_end
+                    # Avoid splitting right before a Khmer dependent vowel/sign/coeng.
+                    while cut > max_end // 2 and cut < len(sub) and "\u17b4" <= sub[cut] <= "\u17dd":
+                        cut -= 1
                 chunks.append(sub[:cut].strip())
                 sub = sub[cut:].strip()
             if sub:
@@ -153,11 +192,12 @@ def split_sentences(text: str, max_letters: int = 400, style: Optional[str] = No
             continue
 
         joiner = " " if (cur and not cur.endswith("។") and cur[-1].isascii() and part[0].isascii()) else ""
-        if cur and len(cur) + len(joiner) + len(part) > max_letters:
+        candidate = f"{cur}{joiner}{part}" if cur else part
+        if cur and _over(candidate, byte_limit):
             chunks.append(cur)
             cur = part
         else:
-            cur = f"{cur}{joiner}{part}" if cur else part
+            cur = candidate
 
     if cur:
         chunks.append(cur)
@@ -463,7 +503,8 @@ class VoxPocketVulkanClient:
         seed: Optional[int] = 42,
         best_of: int = 1,
         max_letters: int = 400,
-        pause_s: float = 0.25,
+        max_utf8_bytes: Optional[int] = 360,
+        pause_s: float = 0.20,
         split: bool = True,
     ) -> bytes:
         if (prompt_wav_path is None) != (prompt_text is None):
@@ -481,7 +522,9 @@ class VoxPocketVulkanClient:
             elif reference_wav_path:
                 resolved_voice = self.ensure_voice_from_wav(reference_wav_path, prompt_text=None)
 
-        chunks = split_sentences(text, max_letters=max_letters, style=style) if split else [
+        chunks = split_sentences(
+            text, max_letters=max_letters, style=style, max_utf8_bytes=max_utf8_bytes
+        ) if split else [
             (f"({style.strip()}){text.strip()}" if style else text.strip())
         ]
         if not chunks:
@@ -591,12 +634,15 @@ def run_direct_cli(
     seed: Optional[int] = 42,
     retry_badcase: bool = True,
     max_letters: int = 400,
-    pause_s: float = 0.25,
+    max_utf8_bytes: Optional[int] = 360,
+    pause_s: float = 0.20,
     split: bool = True,
 ) -> tuple[int, float]:
     exe = find_binary("voxcpm_tts")
     model = find_default_model(model_path)
-    chunks = split_sentences(text, max_letters=max_letters, style=style) if split else [
+    chunks = split_sentences(
+        text, max_letters=max_letters, style=style, max_utf8_bytes=max_utf8_bytes
+    ) if split else [
         (f"({style.strip()}){text.strip()}" if style else text.strip())
     ]
     if not chunks:
@@ -761,6 +807,7 @@ def cmd_speak(args: argparse.Namespace) -> int:
             seed=args.seed,
             retry_badcase=not args.no_retry,
             max_letters=args.max_letters,
+            max_utf8_bytes=args.max_utf8_bytes,
             pause_s=args.pause,
             split=not args.no_split,
         )
@@ -787,6 +834,7 @@ def cmd_speak(args: argparse.Namespace) -> int:
                 seed=args.seed,
                 best_of=args.best_of,
                 max_letters=args.max_letters,
+                max_utf8_bytes=args.max_utf8_bytes,
                 pause_s=args.pause,
                 split=not args.no_split,
             )
@@ -851,6 +899,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 seed=item.get("seed", args.seed),
                 best_of=int(item.get("best_of", args.best_of)),
                 max_letters=args.max_letters,
+                max_utf8_bytes=args.max_utf8_bytes,
                 pause_s=args.pause,
                 split=not args.no_split,
             )
@@ -929,7 +978,13 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--max-attempts", type=int, default=3)
         sp.add_argument("--no-retry", action="store_true")
         sp.add_argument("--max-letters", type=int, default=400)
-        sp.add_argument("--pause", type=float, default=0.25)
+        sp.add_argument(
+            "--max-utf8-bytes",
+            type=int,
+            default=360,
+            help="UTF-8 byte cap when packing sentences (default 360 ≈ ~120 Khmer chars / 360 English chars; 0 disables)",
+        )
+        sp.add_argument("--pause", type=float, default=0.20)
         sp.add_argument("--no-split", action="store_true")
 
     # speak

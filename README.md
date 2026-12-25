@@ -15,7 +15,7 @@ Built on a patched Windows Vulkan fork of **[bluryar/VoxCPM.cpp](https://github.
 - **No-transcript voice cloning** (`--reference-wav` using isolation tokens `103`/`104` and right-padded AudioVAE, matching VoxPocket v6.3)
 - **Khmer + English + mixed speech** and **11 emotion/style prompts** (`(happy, smiling tone)...`)
 - **Zero-shot voice design** (no reference clip needed)
-- **Automatic Khmer/English long-text splitting** (`។?!.` boundaries ≤400 chars) + **persistent OpenAI-compatible HTTP server** (`voxcpm-server.exe`) & **batch cue runner** for video dubbing/narration agents
+- **Automatic Khmer/English long-text splitting** (UTF-8 byte-aware on `។?!.` boundaries, default 360 B ≈ ~120 Khmer chars / 360 English chars to prevent Khmer token bloat & keep voice smooth) + **persistent OpenAI-compatible HTTP server** (`voxcpm-server.exe`) & **batch cue runner** for video dubbing/narration agents
 - **Windows UTF-8 Khmer CLI fix** + **Khmer byte-fallback badcase fix** (prevents false-positive short-audio retries in `voxcpm-server`)
 
 ---
@@ -84,10 +84,11 @@ Grab `voxpocket-v6-vulkan-win64.zip` from **[Releases](https://github.com/NukThe
 ### 3. Synthesize Speech on Your AMD GPU via Vulkan
 
 ```powershell
-# Single clip or long narration (auto-splits Khmer/English sentences >400 chars)
+# Single clip or long narration (auto-splits Khmer/English cleanly on ។?!.)
 python voxpocket_vulkan.py speak `
   --text-file narration.txt `
   --reference-wav my_voice.wav `
+  --best-of 4 `
   --out output.wav
 
 # Batch subtitle/script lines in ONE Vulkan GPU session (add --best-of 4 to lock voice pitch across cues)
