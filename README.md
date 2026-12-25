@@ -1,7 +1,7 @@
 # VoxPocket v6.3 AMD Vulkan Engine (Windows)
 
 [![GitHub Downloads](https://img.shields.io/github/downloads/NukThean/voxpocket-v6-vulkan/total?label=Windows%20Vulkan%20Downloads)](https://github.com/NukThean/voxpocket-v6-vulkan/releases)
-[![Hugging Face GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-VoxPocket--v6.3--Vulkan--GGUF-yellow)](https://huggingface.co/Nukthean/VoxPocket-v6.3-Vulkan-GGUF)
+[![Hugging Face GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-VoxPocket--v6--Vulkan--GGUF-yellow)](https://huggingface.co/Nukthean/VoxPocket-v6-Vulkan-GGUF)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 Run **[VoxPocket v6.3](https://huggingface.co/muyleanging/VoxPocket-v6)** (Khmer + English 44.1 kHz TTS & voice cloning by Ing Muyleang, fine-tuned from OpenBMB VoxCPM 1.5) natively on **AMD GPUs via Vulkan** on Windows — **no CUDA, no ROCm, and no PyTorch needed at runtime**.
@@ -9,7 +9,7 @@ Run **[VoxPocket v6.3](https://huggingface.co/muyleanging/VoxPocket-v6)** (Khmer
 > **Measured on AMD Radeon RX 6700 XT (Vulkan, `Q8_0` + `AudioVAE-F16`):**
 > - **6.6× faster than CPU** cold full pipeline (`3.52 s` vs `23.15 s` on Intel Core i5-13400F; **7.1× faster** model inference, **7–10× faster RTF** in warm server mode)
 > - **28% faster RTF than VoxCPM2 on `audio.cpp 0.9.1` (Vulkan)** (`0.50` vs `0.69` RTF warm batch), **2.2× faster** cold CLI, and **3.7× faster than VoxCPM2 on `VoxGen` (Vulkan)**
-> - **Low VRAM footprint:** **0.98 GB** weights loaded in VRAM (3× smaller than VoxCPM2 `Q8_0`'s `2.95 GB`) and **~2.4 GB peak VRAM** during generation (fits even 4 GB AMD GPUs)
+> - **Small model footprint:** **0.98 GB** (`984 MB`) model weights in VRAM — **3× smaller** than VoxCPM2 `Q8_0` (`2.95 GB`)
 
 Built on a patched Windows Vulkan fork of **[bluryar/VoxCPM.cpp](https://github.com/bluryar/VoxCPM.cpp)** (`ggml-vulkan`), with:
 - **No-transcript voice cloning** (`--reference-wav` using isolation tokens `103`/`104` and right-padded AudioVAE, matching VoxPocket v6.3)
@@ -75,7 +75,7 @@ All VoxPocket v6.3 outputs are **44.1 kHz, 16-bit PCM WAV**. Model footprint is 
 Grab `voxpocket-v6-vulkan-win64.zip` from **[Releases](https://github.com/NukThean/voxpocket-v6-vulkan/releases)** and extract it (no Visual Studio, CMake, or Vulkan SDK needed — just normal AMD Adrenalin drivers + Python 3.9+).
 
 ### 2. Get the GGUF Weights
-- **Option A (Fastest):** Download `voxpocket-v6.3-q8_0-audiovae-f16.gguf` (recommended, 984 MB) or `voxpocket-v6.3-f16.gguf` (1.7 GB) from **[Nukthean/VoxPocket-v6.3-Vulkan-GGUF](https://huggingface.co/Nukthean/VoxPocket-v6.3-Vulkan-GGUF)** and place it in `models\`.
+- **Option A (Fastest):** Download `voxpocket-v6.3-q8_0-audiovae-f16.gguf` (recommended, 984 MB) or `voxpocket-v6.3-f16.gguf` (1.7 GB) from **[Nukthean/VoxPocket-v6-Vulkan-GGUF](https://huggingface.co/Nukthean/VoxPocket-v6-Vulkan-GGUF)** and place it in `models\`.
 - **Option B (Convert your own copy):** Download `muyleanging/VoxPocket-v6` and run:
   ```powershell
   python convert_voxpocket.py --model-dir path\to\VoxPocket-v6 --out-dir .\models
