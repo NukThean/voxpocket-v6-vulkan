@@ -32,7 +32,7 @@ index 32d9363..0c61916 100644
 +    target_link_libraries(voxcpm-server PRIVATE ws2_32)
 +endif()
 diff --git a/examples/voxcpm_tts.cpp b/examples/voxcpm_tts.cpp
-index 3145617..e92e4cd 100644
+index 3145617..e18ee13 100644
 --- a/examples/voxcpm_tts.cpp
 +++ b/examples/voxcpm_tts.cpp
 @@ -31,6 +31,12 @@
@@ -135,6 +135,36 @@ index 3145617..e92e4cd 100644
          const Options options = parse_args(argc, argv);
          constexpr int kStreamingPrefixLen = 4;
          const bool log_memory = env_flag_enabled("VOXCPM_LOG_MEMORY_BREAKDOWN");
+@@ -1360,10 +1416,16 @@ int main(int argc, char** argv) {
+             int stop_step_observed = -1;
+             for (int step = 0; step < max_len; ++step) {
+                 fill_noise(noise, patch_size, feat_dim, rng);
++                VoxCPMDecodeOptions decode_options;
++                decode_options.export_patch_to_host = true;
++                decode_options.publish_patch_to_output = false;
++                decode_options.publish_stop_logits_to_output = false;
++                decode_options.trust_persistent_state = true;
+                 VoxCPMDecodeResult result = runtime.decode(std::move(state),
+                                                            noise,
+                                                            options.inference_timesteps,
+-                                                           options.cfg_value);
++                                                           options.cfg_value,
++                                                           decode_options);
+                 generated_steps.insert(generated_steps.end(), result.output_0.begin(), result.output_0.end());
+                 state = std::move(result.output_1);
+                 decode_progress.render(step + 1);
+diff --git a/include/voxcpm/voxcpm.h b/include/voxcpm/voxcpm.h
+index 3c6a9e1..5bfa540 100644
+--- a/include/voxcpm/voxcpm.h
++++ b/include/voxcpm/voxcpm.h
+@@ -515,6 +515,7 @@ private:
+     std::unordered_map<std::string, VoxCPMCachedGraph> unified_cfm_graphs_;
+     std::unordered_map<std::string, VoxCPMCachedGraph> decode_front_half_graphs_;
+     std::unordered_map<int, std::vector<float>> precomputed_cfm_time_tables_;
++    std::unordered_map<uint64_t, std::vector<float>> locenc_active_embed_cache_;
+     VoxCPMCachedGraph stop_predictor_graph_;
+     VoxCPMCachedGraph locenc_patch_to_lm_embed_graph_;
+ };
 diff --git a/servers/voxcpm_server.cpp b/servers/voxcpm_server.cpp
 index affc7f9..89703d4 100644
 --- a/servers/voxcpm_server.cpp
@@ -285,6 +315,22 @@ index affc7f9..89703d4 100644
                  request.retry_badcase = (ctx.max_attempts == 1 ? false : true);
                  request.retry_badcase_max_times = std::min(ctx.max_attempts, options.max_attempts);
                  SynthesisResult result = core.synthesize(request);
+diff --git a/src/backend.cpp b/src/backend.cpp
+index 7710d2c..c730bf7 100644
+--- a/src/backend.cpp
++++ b/src/backend.cpp
+@@ -441,11 +441,6 @@ void VoxCPMBackend::reset_request_state() {
+     if (sched_) {
+         ggml_backend_sched_reset(sched_);
+     }
+-
+-    if (gallocr_) {
+-        ggml_gallocr_free(gallocr_);
+-        gallocr_ = nullptr;
+-    }
+ }
+ 
+ void VoxCPMBackend::reserve_compute_memory(ggml_cgraph* graph, const char* stage) {
 diff --git a/src/context.cpp b/src/context.cpp
 index 4221456..9fa43b1 100644
 --- a/src/context.cpp
@@ -417,7 +463,7 @@ index e8fb5f5..76ee720 100644
  
      UniqueGGUFContext gguf_ctx(gguf_init_from_file(options.input_path.c_str(), params));
 diff --git a/src/server_common.cpp b/src/server_common.cpp
-index 6542cb4..be6c11d 100644
+index 6542cb4..b4a7a4f 100644
 --- a/src/server_common.cpp
 +++ b/src/server_common.cpp
 @@ -955,12 +955,6 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
@@ -433,19 +479,29 @@ index 6542cb4..be6c11d 100644
      const bool has_prompt_audio = request.prompt.prompt_audio_length > 0;
      const bool has_reference_audio = request.prompt.reference_audio_length > 0;
      std::string effective_text = request.text;
-@@ -1000,6 +994,11 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+@@ -1000,6 +994,12 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
      const int max_attempts = retry_badcase ? std::max(1, request.retry_badcase_max_times) : 1;
  
      for (int attempt = 0; attempt < max_attempts; ++attempt) {
-+        // Reset cached runtime/backend graph state before each attempt so retries
-+        // and consecutive requests never reuse stale Vulkan/KV graph allocations.
++        // Reset cached runtime/backend graph state before each attempt so
++        // consecutive requests and retries never hit stale graph pointers.
++        // Note: locenc_active_embed_cache_ persists across requests for fast voice reuse.
 +        runtime_.reset_request_state();
 +        backend_->reset_request_state();
 +
          VoxCPMDecodeState state = runtime_.prefill(prepared.full_text_tokens,
                                                     prepared.text_mask,
                                                     prepared.feat,
-@@ -1111,7 +1110,6 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+@@ -1038,7 +1038,7 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+             decode_options.export_patch_to_host = !use_output_pool_timeline;
+             decode_options.publish_stop_logits_to_output = !use_output_pool_timeline;
+             decode_options.publish_patch_to_output = !use_output_pool_timeline;
+-            decode_options.trust_persistent_state = use_output_pool_timeline;
++            decode_options.trust_persistent_state = true;
+             VoxCPMDecodeResult result = runtime_.decode(std::move(state),
+                                                         noise,
+                                                         request.inference_timesteps,
+@@ -1111,7 +1111,6 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
          }
          if (retry_badcase && (attempt + 1 < max_attempts) && (
                 (generated_frames >= static_cast<int>(target_text_token_count * request.retry_badcase_ratio_threshold))
@@ -468,6 +524,126 @@ index 67af467..901810a 100644
      };
  
      gguf_context* gguf_ctx = gguf_init_from_file(gguf_path.c_str(), params);
+diff --git a/src/voxcpm.cpp b/src/voxcpm.cpp
+index eb15fe6..e0deea8 100644
+--- a/src/voxcpm.cpp
++++ b/src/voxcpm.cpp
+@@ -1379,16 +1379,89 @@ void VoxCPMRuntime::run_embedding_masked_locenc_sequence_to_lm_projection_into(
+     VOXCPM_ASSERT(static_cast<int>(feat_mask.size()) == seq_len);
+     VOXCPM_ASSERT(static_cast<int>(ggml_nelements(output_dst)) == base_lm_.config().hidden_size * seq_len);
+ 
+-    VoxCPMCachedGraph& cached = ensure_embedding_masked_locenc_sequence_to_lm_projection_graph(seq_len);
+-    backend_->alloc_graph(cached.graph, "runtime.embedding_masked_locenc_to_lm.cached");
+-    backend_->tensor_set(cached.input0, token_ids.data(), 0, token_ids.size() * sizeof(int32_t));
+-    backend_->tensor_set(cached.input1, feat.data(), 0, feat.size() * sizeof(float));
+-    backend_->tensor_set(cached.input2, text_mask.data(), 0, text_mask.size() * sizeof(float));
+-    backend_->tensor_set(cached.input3, feat_mask.data(), 0, feat_mask.size() * sizeof(float));
+-    VOXCPM_ASSERT(backend_->compute(cached.graph) == GGML_STATUS_SUCCESS);
+-    maybe_collect_graph(cached.graph);
++    const int hidden_size = base_lm_.config().hidden_size;
++    const size_t patch_elems = static_cast<size_t>(config_.feat_dim) * static_cast<size_t>(config_.patch_size);
+ 
+-    backend_->tensor_copy(cached.output, output_dst);
++    std::vector<int> active_indices;
++    active_indices.reserve(static_cast<size_t>(seq_len));
++    for (int t = 0; t < seq_len; ++t) {
++        if (feat_mask[static_cast<size_t>(t)] != 0.0f) {
++            active_indices.push_back(t);
++        }
++    }
++
++    const std::vector<float> text_embed = run_embedding(token_ids);
++    std::vector<float> combined(static_cast<size_t>(hidden_size) * static_cast<size_t>(seq_len), 0.0f);
++    for (int t = 0; t < seq_len; ++t) {
++        const float tm = text_mask[static_cast<size_t>(t)];
++        if (tm != 0.0f) {
++            const float* src = text_embed.data() + static_cast<size_t>(t) * static_cast<size_t>(hidden_size);
++            float* dst = combined.data() + static_cast<size_t>(t) * static_cast<size_t>(hidden_size);
++            if (tm == 1.0f) {
++                std::memcpy(dst, src, static_cast<size_t>(hidden_size) * sizeof(float));
++            } else {
++                for (int h = 0; h < hidden_size; ++h) {
++                    dst[h] = src[h] * tm;
++                }
++            }
++        }
++    }
++
++    if (!active_indices.empty()) {
++        const int active_count = static_cast<int>(active_indices.size());
++        std::vector<float> active_feats(static_cast<size_t>(active_count) * patch_elems);
++        for (int k = 0; k < active_count; ++k) {
++            const size_t src_off = static_cast<size_t>(active_indices[static_cast<size_t>(k)]) * patch_elems;
++            const size_t dst_off = static_cast<size_t>(k) * patch_elems;
++            std::memcpy(active_feats.data() + dst_off,
++                        feat.data() + src_off,
++                        patch_elems * sizeof(float));
++        }
++
++        // FNV-1a 64-bit hash over (active_count, raw float bytes) to reuse
++        // LocEnc + enc_to_lm_proj across cues sharing the same reference voice.
++        uint64_t hash = 14695981039346656037ULL ^ static_cast<uint64_t>(active_count);
++        const uint8_t* raw_bytes = reinterpret_cast<const uint8_t*>(active_feats.data());
++        const size_t byte_len = active_feats.size() * sizeof(float);
++        for (size_t i = 0; i < byte_len; ++i) {
++            hash ^= static_cast<uint64_t>(raw_bytes[i]);
++            hash *= 1099511628211ULL;
++        }
++
++        const std::vector<float>* feat_embed_ptr = nullptr;
++        auto cache_it = locenc_active_embed_cache_.find(hash);
++        if (cache_it != locenc_active_embed_cache_.end() &&
++            cache_it->second.size() == static_cast<size_t>(active_count) * static_cast<size_t>(hidden_size)) {
++            feat_embed_ptr = &cache_it->second;
++        } else {
++            VoxCPMCachedGraph& locenc_cached = ensure_locenc_sequence_to_lm_projection_graph(active_count);
++            backend_->alloc_graph(locenc_cached.graph, "runtime.locenc.sequence_to_lm.cached");
++            backend_->tensor_set(locenc_cached.input0, active_feats.data(), 0, active_feats.size() * sizeof(float));
++            VOXCPM_ASSERT(backend_->compute(locenc_cached.graph) == GGML_STATUS_SUCCESS);
++            maybe_collect_graph(locenc_cached.graph);
++
++            std::vector<float> active_embed(static_cast<size_t>(active_count) * static_cast<size_t>(hidden_size));
++            backend_->tensor_get(locenc_cached.output, active_embed.data(), 0, active_embed.size() * sizeof(float));
++            if (locenc_active_embed_cache_.size() >= 16) {
++                locenc_active_embed_cache_.clear();
++            }
++            auto [inserted_it, _] = locenc_active_embed_cache_.emplace(hash, std::move(active_embed));
++            feat_embed_ptr = &inserted_it->second;
++        }
++
++        const std::vector<float>& active_embed = *feat_embed_ptr;
++        for (int k = 0; k < active_count; ++k) {
++            const int t = active_indices[static_cast<size_t>(k)];
++            const float fm = feat_mask[static_cast<size_t>(t)];
++            const float* src = active_embed.data() + static_cast<size_t>(k) * static_cast<size_t>(hidden_size);
++            float* dst = combined.data() + static_cast<size_t>(t) * static_cast<size_t>(hidden_size);
++            for (int h = 0; h < hidden_size; ++h) {
++                dst[h] += src[h] * fm;
++            }
++        }
++    }
++
++    backend_->tensor_set(output_dst, combined.data(), 0, combined.size() * sizeof(float));
+ }
+ 
+ void VoxCPMRuntime::run_embedding_masked_locenc_sequence_to_lm_projection_from_feat_tensor_into(
+@@ -2963,10 +3036,12 @@ VoxCPMDecodeResult VoxCPMRuntime::decode(VoxCPMDecodeState state,
+                                                                state.prefix_feat_cond.data(),
+                                                                state.prefix_feat_cond.size());
+         }
+-        if (lazy_host_state) {
+-            state.lm_hidden.clear();
+-            state.residual_hidden.clear();
+-            state.prefix_feat_cond.clear();
++        if (lazy_host_state || options.trust_persistent_state) {
++            if (lazy_host_state) {
++                state.lm_hidden.clear();
++                state.residual_hidden.clear();
++                state.prefix_feat_cond.clear();
++            }
+         } else {
+             sync_persistent_to_host(state, !lazy_prefix_host_shadow);
+         }
 diff --git a/src/weight-store.cpp b/src/weight-store.cpp
 index b573f44..76f3914 100644
 --- a/src/weight-store.cpp

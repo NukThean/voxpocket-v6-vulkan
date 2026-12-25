@@ -21,22 +21,22 @@ Same Khmer + English sentence (`សួស្តីបងប្អូនទាំ
 
 | Metric | CPU (`Intel Core i5-13400F`, 8 threads) | AMD GPU (`RX 6700 XT`, Vulkan) | Speedup |
 |---|---:|---:|---:|
-| **Decode speed** | 5.40 it/s | **16.93 it/s** | **3.1×** |
-| **AudioVAE encode (reference clip)** | 6.441 s | **1.064 s** | **6.1×** |
-| **Model inference (prefill + decode)** | 13.921 s | **2.981 s** | **4.7×** |
-| **AudioVAE decode (44.1 kHz)** | 2.790 s | **0.557 s** | **5.0×** |
-| **Total cold CLI time** | 23.152 s *(3.36 s audio)* | **4.601 s** *(3.52 s audio)* | **5.0×** |
-| **Full pipeline RTF** | 6.891 | **1.307** | **5.3×** |
-| **Model + decode RTF (cached voice)** | 4.974 | **1.005** *(cold)* / **0.55–0.86** *(warm server)* | **5.0–7.5×** |
+| **Decode speed** | 5.40 it/s | **22.43 it/s** | **4.2×** |
+| **AudioVAE encode (reference clip)** | 6.441 s | **1.006 s** | **6.4×** |
+| **Model inference (prefill + decode)** | 13.921 s | **1.961 s** | **7.1×** |
+| **AudioVAE decode (44.1 kHz)** | 2.790 s | **0.550 s** | **5.1×** |
+| **Total cold CLI time** | 23.152 s *(3.36 s audio)* | **3.517 s** *(3.68 s audio)* | **6.6×** |
+| **Full pipeline RTF (cold CLI)** | 6.891 | **0.956** | **7.2×** |
+| **Model + decode RTF (cached voice)** | 4.974 | **0.682** *(cold)* / **0.46–0.58** *(warm server)* | **7.3–10.8×** |
 
 ### Warm Vulkan HTTP Server (`voxcpm-server.exe --backend vulkan` on RX 6700 XT)
 
 | Task | Output audio | Wall time | RTF (lower is faster) |
 |---|---:|---:|---:|
-| Khmer + English (no-transcript clone, first cue incl. voice encode) | 3.36 s | 4.04 s | 1.20 |
-| English + `(happy, smiling tone)` (same cloned voice) | 3.20 s | 2.11 s | **0.66** |
-| Long Khmer narration (539 chars, auto-split) | 30.97 s | 26.78 s | **0.86** |
-| Voice design (no reference clip) | 2.56 s | 1.40 s | **0.55** |
+| Khmer + English (no-transcript clone) | 3.84 s | 2.19 s | **0.57** |
+| Long Khmer narration (539 chars, auto-split) | 32.41 s | 18.90 s | **0.58** |
+| Voice design (no reference clip) | 2.72 s | 1.26 s | **0.46** |
+| Full 4-cue batch *(incl. server start + load)* | 42.17 s | 28.45 s | **0.67** |
 
 All outputs are **44.1 kHz, 16-bit PCM WAV**. Model footprint is **~984 MB** (`Q8_0`) or **~1.7 GB** (`F16`).
 
