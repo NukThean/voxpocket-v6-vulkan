@@ -8,7 +8,8 @@ Run **[VoxPocket v6.3](https://huggingface.co/muyleanging/VoxPocket-v6)** (Khmer
 
 > **Measured on AMD Radeon RX 6700 XT (Vulkan, `Q8_0` + `AudioVAE-F16`):**
 > - **6.6× faster than CPU** cold full pipeline (`3.52 s` vs `23.15 s` on Intel Core i5-13400F; **7.1× faster** model inference, **7–10× faster RTF** in warm server mode)
-> - **28% faster RTF than VoxCPM2 on `audio.cpp 0.9.1` (Vulkan)** (`0.50` vs `0.69` RTF warm batch), **2.2× faster** cold CLI, and **3.7× faster than VoxCPM2 on `VoxGen` (Vulkan)** — using **3× less disk/VRAM** (`984 MB` vs `2.95 GB`)
+> - **28% faster RTF than VoxCPM2 on `audio.cpp 0.9.1` (Vulkan)** (`0.50` vs `0.69` RTF warm batch), **2.2× faster** cold CLI, and **3.7× faster than VoxCPM2 on `VoxGen` (Vulkan)**
+> - **Low VRAM footprint:** **0.98 GB** weights loaded in VRAM (3× smaller than VoxCPM2 `Q8_0`'s `2.95 GB`) and **~2.4 GB peak VRAM** during generation (fits even 4 GB AMD GPUs)
 
 Built on a patched Windows Vulkan fork of **[bluryar/VoxCPM.cpp](https://github.com/bluryar/VoxCPM.cpp)** (`ggml-vulkan`), with:
 - **No-transcript voice cloning** (`--reference-wav` using isolation tokens `103`/`104` and right-padded AudioVAE, matching VoxPocket v6.3)
