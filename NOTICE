@@ -1,0 +1,32 @@
+voxpocket-v6-vulkan
+Copyright 2026 Chea Nukthean (NukThean)
+
+This product includes modified software originally developed at:
+https://github.com/bluryar/VoxCPM.cpp (Copyright 2026 bluryar, Apache License 2.0)
+
+Modifications made in patches/voxcpm-cpp-win-vulkan-khmer.patch:
+- Windows MSVC CMake build compatibility and WinSock2 linking for voxcpm-server
+- Replaced C++20 designated initializers with C++17-compatible aggregate initialization for MSVC
+- Added Windows UTF-8 CLI argument handling (CommandLineToArgvW) and --text-file / --prompt-text-file support in voxcpm_tts
+- Enabled no-transcript reference voice registration, optional zero-shot voice, and per-request cfg_value/inference_timesteps in voxcpm-server
+- Fixed false-positive badcase retry check on UTF-8 byte-fallback languages (such as Khmer) and per-attempt Vulkan state reset in server_common.cpp
+
+--------------------------------------------------------------------------------
+
+Third-party attributions:
+
+1. VoxPocket v6.3 (Khmer + English TTS model)
+   Author: Ing Muyleang (https://huggingface.co/muyleanging/VoxPocket-v6)
+   Licensed under the Apache License, Version 2.0
+
+2. VoxCPM.cpp
+   Copyright 2026 bluryar (https://github.com/bluryar/VoxCPM.cpp)
+   Licensed under the Apache License, Version 2.0
+
+3. ggml
+   Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/ggml)
+   Licensed under the MIT License
+
+4. VoxCPM
+   Copyright OpenBMB (https://github.com/OpenBMB/VoxCPM)
+   Licensed under the Apache License, Version 2.0

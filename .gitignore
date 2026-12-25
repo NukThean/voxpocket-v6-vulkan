@@ -1,0 +1,11 @@
+bin/
+models/
+voices/
+vulkan/
+*.gguf
+*.wav
+*.log
+*.zip
+__pycache__/
+*.pyc
+.pytest_cache/

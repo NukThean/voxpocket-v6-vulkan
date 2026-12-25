@@ -1,0 +1,485 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d32db92..7fb4b2e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -16,9 +16,14 @@ if(NOT CMAKE_BUILD_TYPE)
+ endif()
+ 
+ # Compiler flags
+-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
+-set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
+-set(CMAKE_CXX_FLAGS_RELEASE "-O3")
++if(MSVC)
++    add_compile_options(/utf-8 /EHsc /bigobj)
++    add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
++else()
++    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
++    set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
++    set(CMAKE_CXX_FLAGS_RELEASE "-O3")
++endif()
+ 
+ find_package(Threads REQUIRED)
+ 
+diff --git a/examples/CMakeLists.txt b/examples/CMakeLists.txt
+index 32d9363..0c61916 100644
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -15,3 +15,6 @@ target_include_directories(voxcpm-server PRIVATE
+     ${CMAKE_SOURCE_DIR}/third_party/json/include
+ )
+ target_link_libraries(voxcpm-server PRIVATE voxcpm Threads::Threads)
++if(WIN32)
++    target_link_libraries(voxcpm-server PRIVATE ws2_32)
++endif()
+diff --git a/examples/voxcpm_tts.cpp b/examples/voxcpm_tts.cpp
+index 3145617..e92e4cd 100644
+--- a/examples/voxcpm_tts.cpp
++++ b/examples/voxcpm_tts.cpp
+@@ -31,6 +31,12 @@
+ #include <utility>
+ #include <vector>
+ 
++#if defined(_WIN32)
++#include <windows.h>
++#include <shellapi.h>
++#pragma comment(lib, "shell32.lib")
++#endif
++
+ namespace voxcpm {
+ namespace {
+ 
+@@ -303,9 +309,11 @@ void print_usage(const char* argv0) {
+               << "  " << argv0 << " --text TEXT --output OUTPUT --model-path MODEL.gguf [options]\n\n"
+               << "Options:\n"
+               << "  --text, -t TEXT\n"
++              << "  --text-file PATH (UTF-8 text file)\n"
+               << "  --output, -o OUTPUT\n"
+               << "  --prompt-audio, -pa PROMPT_AUDIO\n"
+               << "  --prompt-text, -pt PROMPT_TEXT\n"
++              << "  --prompt-text-file PATH (UTF-8 prompt text file)\n"
+               << "  --reference-audio, -ra REFERENCE_AUDIO\n"
+               << "  --cfg-value FLOAT (default: 2.0)\n"
+               << "  --inference-timesteps INT (default: 10)\n"
+@@ -320,6 +328,26 @@ void print_usage(const char* argv0) {
+               << "  --model-path GGUF\n";
+ }
+ 
++std::string read_utf8_file_trimmed(const std::string& path) {
++    std::ifstream ifs(std::filesystem::u8path(path), std::ios::binary);
++    if (!ifs) {
++        fail("Failed to open text file: " + path);
++    }
++    std::ostringstream oss;
++    oss << ifs.rdbuf();
++    std::string content = oss.str();
++    if (content.size() >= 3 &&
++        static_cast<unsigned char>(content[0]) == 0xEF &&
++        static_cast<unsigned char>(content[1]) == 0xBB &&
++        static_cast<unsigned char>(content[2]) == 0xBF) {
++        content.erase(0, 3);
++    }
++    while (!content.empty() && (content.back() == '\r' || content.back() == '\n')) {
++        content.pop_back();
++    }
++    return content;
++}
++
+ Options parse_args(int argc, char** argv) {
+     Options options;
+     for (int i = 1; i < argc; ++i) {
+@@ -333,12 +361,16 @@ Options parse_args(int argc, char** argv) {
+ 
+         if (arg == "--text" || arg == "-t") {
+             options.text = require_value("--text");
++        } else if (arg == "--text-file") {
++            options.text = read_utf8_file_trimmed(require_value("--text-file"));
+         } else if (arg == "--output" || arg == "-o") {
+             options.output_path = require_value("--output");
+         } else if (arg == "--prompt-audio" || arg == "-pa") {
+             options.prompt_audio_path = require_value("--prompt-audio");
+         } else if (arg == "--prompt-text" || arg == "-pt") {
+             options.prompt_text = require_value("--prompt-text");
++        } else if (arg == "--prompt-text-file") {
++            options.prompt_text = read_utf8_file_trimmed(require_value("--prompt-text-file"));
+         } else if (arg == "--reference-audio" || arg == "-ra" || arg == "--reference-wav-path") {
+             options.reference_audio_path = require_value("--reference-audio");
+         } else if (arg == "--cfg-value") {
+@@ -1231,6 +1263,30 @@ int main(int argc, char** argv) {
+     using namespace voxcpm;
+ 
+     try {
++#if defined(_WIN32)
++        std::vector<std::string> utf8_storage;
++        std::vector<char*> utf8_argv;
++        int wargc = 0;
++        LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
++        if (wargv != nullptr && wargc > 0) {
++            utf8_storage.reserve(static_cast<size_t>(wargc));
++            utf8_argv.reserve(static_cast<size_t>(wargc));
++            for (int i = 0; i < wargc; ++i) {
++                const int needed = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
++                std::string s(needed > 0 ? static_cast<size_t>(needed - 1) : 0, '\0');
++                if (needed > 1) {
++                    WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, s.data(), needed, nullptr, nullptr);
++                }
++                utf8_storage.push_back(std::move(s));
++            }
++            LocalFree(wargv);
++            for (std::string& s : utf8_storage) {
++                utf8_argv.push_back(s.data());
++            }
++            argc = static_cast<int>(utf8_argv.size());
++            argv = utf8_argv.data();
++        }
++#endif
+         const Options options = parse_args(argc, argv);
+         constexpr int kStreamingPrefixLen = 4;
+         const bool log_memory = env_flag_enabled("VOXCPM_LOG_MEMORY_BREAKDOWN");
+diff --git a/servers/voxcpm_server.cpp b/servers/voxcpm_server.cpp
+index affc7f9..89703d4 100644
+--- a/servers/voxcpm_server.cpp
++++ b/servers/voxcpm_server.cpp
+@@ -40,6 +40,8 @@ struct RequestContext {
+     std::string input;
+     AudioResponseFormat format = AudioResponseFormat::Mp3;
+     double speed = 1.0;
++    float cfg_value = 2.0f;
++    int inference_timesteps = 0;
+     bool sse = false;
+     int max_attempts;
+ };
+@@ -153,6 +155,7 @@ json metadata_to_json(const VoiceMetadata& metadata) {
+         {"id", metadata.id},
+         {"prompt_text", metadata.prompt_text},
+         {"prompt_audio_length", metadata.prompt_audio_length},
++        {"reference_audio_length", metadata.reference_audio_length},
+         {"sample_rate", metadata.sample_rate},
+         {"patch_size", metadata.patch_size},
+         {"feat_dim", metadata.feat_dim},
+@@ -198,18 +201,29 @@ RequestContext parse_request(const json& body, const Options& options) {
+         }
+     }
+ 
+-    if (!body.contains("voice")) {
+-        fail("`voice` is required");
++    if (body.contains("voice") && !body["voice"].is_null()) {
++        if (body["voice"].is_string()) {
++            ctx.voice_id = body["voice"].get<std::string>();
++        } else if (body["voice"].is_object() && body["voice"].contains("id") && body["voice"]["id"].is_string()) {
++            ctx.voice_id = body["voice"]["id"].get<std::string>();
++        } else {
++            fail("`voice` must be a string or an object with an `id` field");
++        }
++        if (!ctx.voice_id.empty() && ctx.voice_id != "default" && ctx.voice_id != "none" && !is_valid_voice_id(ctx.voice_id)) {
++            fail("`voice` must be a valid voice id");
++        }
++        if (ctx.voice_id == "default" || ctx.voice_id == "none") {
++            ctx.voice_id.clear();
++        }
+     }
+-    if (body["voice"].is_string()) {
+-        ctx.voice_id = body["voice"].get<std::string>();
+-    } else if (body["voice"].is_object() && body["voice"].contains("id") && body["voice"]["id"].is_string()) {
+-        ctx.voice_id = body["voice"]["id"].get<std::string>();
+-    } else {
+-        fail("`voice` must be a string or an object with an `id` field");
++
++    ctx.cfg_value = body.value("cfg_value", 2.0f);
++    if (!(ctx.cfg_value > 0.0f && ctx.cfg_value <= 20.0f)) {
++        fail("`cfg_value` must be between 0 and 20");
+     }
+-    if (!is_valid_voice_id(ctx.voice_id)) {
+-        fail("`voice` must be a valid voice id");
++    ctx.inference_timesteps = body.value("inference_timesteps", options.inference_timesteps);
++    if (ctx.inference_timesteps < 1 || ctx.inference_timesteps > 100) {
++        fail("`inference_timesteps` must be between 1 and 100");
+     }
+ 
+     const std::string response_format = body.value("response_format", std::string("mp3"));
+@@ -376,27 +390,36 @@ int main(int argc, char** argv) {
+                 if (!req.form.has_field("id")) {
+                     fail("Missing multipart field `id`");
+                 }
+-                if (!req.form.has_field("text")) {
+-                    fail("Missing multipart field `text`");
+-                }
+                 if (!req.form.has_file("audio")) {
+                     fail("Missing multipart file `audio`");
+                 }
+ 
+                 const std::string id = req.form.get_field("id");
+-                const std::string text = req.form.get_field("text");
++                const std::string text = req.form.has_field("text") ? req.form.get_field("text") : "";
++                const std::string mode = req.form.has_field("mode") ? req.form.get_field("mode") : "";
++                const bool overwrite = req.form.has_field("overwrite") &&
++                                       (req.form.get_field("overwrite") == "true" || req.form.get_field("overwrite") == "1");
+                 if (!is_valid_voice_id(id)) {
+                     fail("Invalid voice id");
+                 }
+                 if (voice_store.has_voice(id)) {
+-                    respond_error(res, 409, "Voice id already exists.", "invalid_request_error", "voice_exists");
+-                    return;
++                    if (overwrite) {
++                        voice_store.delete_voice(id);
++                    } else {
++                        respond_error(res, 409, "Voice id already exists.", "invalid_request_error", "voice_exists");
++                        return;
++                    }
+                 }
+ 
+                 const auto file = req.form.get_file("audio");
+                 const DecodedAudio decoded = decode_audio_from_memory(file.content.data(), file.content.size());
+                 const std::vector<float> mono = convert_to_mono(decoded);
+-                PromptFeatures features = core.encode_prompt_audio(id, text, mono, decoded.sample_rate);
++                PromptFeatures features;
++                if (mode == "reference" || text.empty()) {
++                    features = core.encode_reference_audio(id, mono, decoded.sample_rate);
++                } else {
++                    features = core.encode_prompt_audio(id, text, mono, decoded.sample_rate);
++                }
+                 voice_store.save_voice(features);
+                 respond_json(res, 201, metadata_to_json(voice_store.load_metadata(id)));
+             } catch (const std::exception& e) {
+@@ -458,11 +481,17 @@ int main(int argc, char** argv) {
+                 }
+ 
+                 PromptFeatures prompt;
+-                try {
+-                    prompt = voice_store.load_voice(ctx.voice_id);
+-                } catch (const std::exception&) {
+-                    respond_error(res, 400, "Unknown voice id.", "invalid_request_error", "voice_not_found");
+-                    return;
++                if (!ctx.voice_id.empty()) {
++                    try {
++                        prompt = voice_store.load_voice(ctx.voice_id);
++                    } catch (const std::exception&) {
++                        respond_error(res, 400, "Unknown voice id.", "invalid_request_error", "voice_not_found");
++                        return;
++                    }
++                } else {
++                    prompt.patch_size = core.patch_size();
++                    prompt.feat_dim = core.feat_dim();
++                    prompt.sample_rate = core.sample_rate();
+                 }
+ 
+                 if (ctx.sse) {
+@@ -470,8 +499,9 @@ int main(int argc, char** argv) {
+                     SynthesisRequest request;
+                     request.text = ctx.input;
+                     request.prompt = std::move(prompt);
++                    request.cfg_value = ctx.cfg_value;
+                     request.max_decode_steps = options.max_decode_steps;
+-                    request.inference_timesteps = options.inference_timesteps;
++                    request.inference_timesteps = ctx.inference_timesteps;
+                     request.chunk_callback = [&](const std::vector<float>& chunk_waveform) {
+                         const std::vector<float> prepared = prepare_response_waveform(chunk_waveform,
+                                                                                       core.sample_rate(),
+@@ -505,8 +535,9 @@ int main(int argc, char** argv) {
+                 SynthesisRequest request;
+                 request.text = ctx.input;
+                 request.prompt = std::move(prompt);
++                request.cfg_value = ctx.cfg_value;
+                 request.max_decode_steps = options.max_decode_steps;
+-                request.inference_timesteps = options.inference_timesteps;
++                request.inference_timesteps = ctx.inference_timesteps;
+                 request.retry_badcase = (ctx.max_attempts == 1 ? false : true);
+                 request.retry_badcase_max_times = std::min(ctx.max_attempts, options.max_attempts);
+                 SynthesisResult result = core.synthesize(request);
+diff --git a/src/context.cpp b/src/context.cpp
+index 4221456..9fa43b1 100644
+--- a/src/context.cpp
++++ b/src/context.cpp
+@@ -25,9 +25,9 @@ VoxCPMContext::VoxCPMContext(ContextType type, int n_tensors, int max_nodes, siz
+ 
+     // Initialize context with no_alloc=true
+     struct ggml_init_params params = {
+-        .mem_size = mem_size_,
+-        .mem_buffer = (type == ContextType::Graph) ? graph_buffer_.data() : nullptr,
+-        .no_alloc = true,  // Critical: only store metadata
++        mem_size_,
++        (type == ContextType::Graph) ? graph_buffer_.data() : nullptr,
++        true,  // Critical: only store metadata
+     };
+ 
+     ctx_ = ggml_init(params);
+diff --git a/src/imatrix.cpp b/src/imatrix.cpp
+index 5fa67a9..6b74f44 100644
+--- a/src/imatrix.cpp
++++ b/src/imatrix.cpp
+@@ -270,8 +270,8 @@ bool VoxCPMImatrixCollector::load_from_file(const std::string& input_path) {
+ 
+     ggml_context* ctx_raw = nullptr;
+     gguf_init_params params = {
+-        .no_alloc = false,
+-        .ctx = &ctx_raw,
++        false,
++        &ctx_raw,
+     };
+     UniqueGGUFContext gguf_ctx(gguf_init_from_file(input_path.c_str(), params));
+     UniqueContext ctx(ctx_raw);
+@@ -364,9 +364,9 @@ bool VoxCPMImatrixCollector::save_to_file(const std::string& output_path) const
+     std::sort(to_store.begin(), to_store.end());
+ 
+     ggml_init_params params = {
+-        .mem_size = data_size,
+-        .mem_buffer = nullptr,
+-        .no_alloc = false,
++        data_size,
++        nullptr,
++        false,
+     };
+     UniqueContext ctx(ggml_init(params));
+     if (!ctx) {
+diff --git a/src/locdit.cpp b/src/locdit.cpp
+index 002b6ea..2bec5dc 100644
+--- a/src/locdit.cpp
++++ b/src/locdit.cpp
+@@ -83,9 +83,9 @@ bool LocDiTModel::ensure_cfg_pair_constants(int branch_len) {
+     cfg_pair_branch_len_ = 0;
+ 
+     ggml_init_params params = {
+-        .mem_size = ggml_tensor_overhead() * 2 + 1024,
+-        .mem_buffer = nullptr,
+-        .no_alloc = true,
++        ggml_tensor_overhead() * 2 + 1024,
++        nullptr,
++        true,
+     };
+     cfg_pair_ctx_ = ggml_init(params);
+     if (!cfg_pair_ctx_) {
+diff --git a/src/minicpm.cpp b/src/minicpm.cpp
+index a0642cd..5c75575 100644
+--- a/src/minicpm.cpp
++++ b/src/minicpm.cpp
+@@ -166,9 +166,9 @@ void MiniCPMKVCache::init(VoxCPMBackend& backend) {
+ 
+     const size_t ctx_size = ggml_tensor_overhead() * static_cast<size_t>(n_layer_) * 2 + 1024;
+     ggml_init_params params = {
+-        .mem_size = ctx_size,
+-        .mem_buffer = nullptr,
+-        .no_alloc = true,
++        ctx_size,
++        nullptr,
++        true,
+     };
+ 
+     ctx_kv_ = ggml_init(params);
+@@ -393,9 +393,9 @@ bool MiniCPMModel::init_aux_tensors(VoxCPMBackend& backend) {
+     }
+ 
+     ggml_init_params params = {
+-        .mem_size = ggml_tensor_overhead() * 3 + 1024,
+-        .mem_buffer = nullptr,
+-        .no_alloc = true,
++        ggml_tensor_overhead() * 3 + 1024,
++        nullptr,
++        true,
+     };
+     aux_ctx_ = ggml_init(params);
+     if (!aux_ctx_) {
+@@ -446,9 +446,9 @@ bool MiniCPMModel::init_fused_projection_tensors(VoxCPMBackend& backend, const s
+     }
+ 
+     ggml_init_params params = {
+-        .mem_size = ggml_tensor_overhead() * static_cast<size_t>(config_.n_layer) * 2 + 1024,
+-        .mem_buffer = nullptr,
+-        .no_alloc = true,
++        ggml_tensor_overhead() * static_cast<size_t>(config_.n_layer) * 2 + 1024,
++        nullptr,
++        true,
+     };
+     fused_weight_ctx_ = ggml_init(params);
+     if (!fused_weight_ctx_) {
+diff --git a/src/quantize.cpp b/src/quantize.cpp
+index e8fb5f5..76ee720 100644
+--- a/src/quantize.cpp
++++ b/src/quantize.cpp
+@@ -799,8 +799,8 @@ LoadedImatrix load_imatrix_file(const std::string& imatrix_file) {
+     LoadedImatrix out;
+     ggml_context* ctx_raw = nullptr;
+     gguf_init_params params = {
+-        .no_alloc = false,
+-        .ctx = &ctx_raw,
++        false,
++        &ctx_raw,
+     };
+ 
+     UniqueGGUFContext gguf_ctx(gguf_init_from_file(imatrix_file.c_str(), params));
+@@ -908,8 +908,8 @@ bool quantize_gguf(const QuantizeOptions& options, QuantizeStats* stats) {
+     QuantizeStats local_stats;
+     ggml_context* ggml_ctx_raw = nullptr;
+     gguf_init_params params = {
+-        .no_alloc = false,
+-        .ctx = &ggml_ctx_raw,
++        false,
++        &ggml_ctx_raw,
+     };
+ 
+     UniqueGGUFContext gguf_ctx(gguf_init_from_file(options.input_path.c_str(), params));
+diff --git a/src/server_common.cpp b/src/server_common.cpp
+index 6542cb4..be6c11d 100644
+--- a/src/server_common.cpp
++++ b/src/server_common.cpp
+@@ -955,12 +955,6 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+         fail("retry_badcase_ratio_threshold must be > 0");
+     }
+ 
+-    // Request boundary reset: cached runtime graphs and backend graph bookkeeping
+-    // are rebuilt per synthesis request so reused service instances do not carry
+-    // stale graph state across calls.
+-    runtime_.reset_request_state();
+-    backend_->reset_request_state();
+-
+     const bool has_prompt_audio = request.prompt.prompt_audio_length > 0;
+     const bool has_reference_audio = request.prompt.reference_audio_length > 0;
+     std::string effective_text = request.text;
+@@ -1000,6 +994,11 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+     const int max_attempts = retry_badcase ? std::max(1, request.retry_badcase_max_times) : 1;
+ 
+     for (int attempt = 0; attempt < max_attempts; ++attempt) {
++        // Reset cached runtime/backend graph state before each attempt so retries
++        // and consecutive requests never reuse stale Vulkan/KV graph allocations.
++        runtime_.reset_request_state();
++        backend_->reset_request_state();
++
+         VoxCPMDecodeState state = runtime_.prefill(prepared.full_text_tokens,
+                                                    prepared.text_mask,
+                                                    prepared.feat,
+@@ -1111,7 +1110,6 @@ SynthesisResult VoxCPMServiceCore::synthesize_locked(const SynthesisRequest& req
+         }
+         if (retry_badcase && (attempt + 1 < max_attempts) && (
+                (generated_frames >= static_cast<int>(target_text_token_count * request.retry_badcase_ratio_threshold))
+-            || (generated_frames < std::max(1, target_text_token_count))
+         )) {
+             std::cerr << "[tts] badcase detected: audio_text_ratio="
+                       << (static_cast<float>(generated_frames) / static_cast<float>(target_text_token_count))
+diff --git a/src/tokenizer.cpp b/src/tokenizer.cpp
+index 67af467..901810a 100644
+--- a/src/tokenizer.cpp
++++ b/src/tokenizer.cpp
+@@ -176,8 +176,8 @@ bool VoxCPMTokenizer::load_from_gguf(const std::string& gguf_path) {
+ 
+     ggml_context* ggml_ctx = nullptr;
+     gguf_init_params params = {
+-        .no_alloc = true,
+-        .ctx = &ggml_ctx,
++        true,
++        &ggml_ctx,
+     };
+ 
+     gguf_context* gguf_ctx = gguf_init_from_file(gguf_path.c_str(), params);
+diff --git a/src/weight-store.cpp b/src/weight-store.cpp
+index b573f44..76f3914 100644
+--- a/src/weight-store.cpp
++++ b/src/weight-store.cpp
+@@ -66,8 +66,8 @@ bool VoxCPMWeightStore::load_from_file(const std::string& gguf_path, VoxCPMBacke
+ 
+     ggml_context* ggml_ctx_ptr = nullptr;
+     gguf_init_params params = {
+-        .no_alloc = true,
+-        .ctx = &ggml_ctx_ptr,
++        true,
++        &ggml_ctx_ptr,
+     };
+ 
+     gguf_context* gguf_ctx = gguf_init_from_file(gguf_path.c_str(), params);
